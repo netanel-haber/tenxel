@@ -1,6 +1,6 @@
-/* exhaust.c - every string up to a given length over the bytes that matter, inside padding that places it across a
- * 64-byte block boundary: tenxel_classify against lex_token alone, with the input flush against an unmapped page.
- * Progress goes to stderr.
+/* exhaust.c - checks tenxel_classify against lex_token alone on every string up to a given length over a 16-byte
+ * alphabet. Padding before each string places it at or across a 64-byte block boundary, and the input ends at an
+ * unmapped page. Progress goes to stderr.
  *
  * Usage: exhaust MAX_LENGTH
  */

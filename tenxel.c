@@ -1,4 +1,4 @@
-/* tenxel.c - a C lexer for syntax highlighting: one class per byte, the same as clang.
+/* tenxel.c - a C lexer for syntax highlighting: one class per byte, on clang's token boundaries.
  *
  * It started as a sort of port of lexnet by alpindale (https://huggingface.co/alpindale/lexnet), a hand-built neural
  * network that highlights C, and keeps its idea and its 11 classes.
@@ -7,13 +7,13 @@
  * prefixes, raw strings, C23 numbers, UCNs and UTF-8 identifiers. On top of clang's tokens it marks clang's keywords
  * and builtin types, directives (a # or %: that is the first token on its line, up to the next newline outside a
  * comment) and functions (identifiers whose next token, past spaces and comments, is "("). oracle.py checks all of
- * this against clang. The one known gap: a named UCN (\N{...}) is always treated as invalid.
+ * this, taking the tokens from clang. The one known gap: a named UCN (\N{...}) is always treated as invalid.
  *
- * Plain code goes through in 64-byte blocks: SIMD turns a block into bitmasks, words come from bit operations and
- * one perfect-hash lookup each, numbers from one addition, and the classes are stored a block at a time. Literals,
- * comments and directives are scanned with SIMD searches. Anything rarer (splices, UCNs, UTF-8, literal prefixes,
- * digit separators, exponent signs) goes through lex_token, which lexes one token the plain way and is the whole
- * definition of the output.
+ * Plain code is classified in 64-byte blocks: SIMD turns a block into bitmasks, bit operations find the words, one
+ * perfect-hash lookup classifies each, one addition finds the numbers, and the classes are stored a block at a time.
+ * Literals, comments and directives are scanned with SIMD searches. Anything rarer (splices, UCNs, UTF-8, literal
+ * prefixes, digit separators, exponent signs) goes through lex_token, which lexes one token the plain way. lex_token
+ * alone defines the correct output.
  *
  * Build: cc -O3 -march=native -o tenxel tenxel.c
  * Usage: tenxel file.c, which prints the file colored. tenxel_classify() is the whole interface.
@@ -610,8 +610,8 @@ static int peek(const u8 *p, const u8 *end, size_t *n) {
  * store_classes(): the default classes, XORed with bit planes. */
 typedef struct {
     u64 ident, digit, dot, space, newline, paren;
-    u64 keyword_first; /* bytes whose next one could follow it at the start of a keyword (no false negatives): the
-                        * next is a letter, so words that start here are 3 bytes apart or more */
+    u64 keyword_first; /* bytes that, with the next one, could start a keyword (no false negatives): the next is a
+                        * word character, so words that start here are 3 bytes apart or more */
     u64 special; /* what blocks leave to lex_token: " ' # \ $ % / NUL and bytes from 0x80. A / or % in code is rare
                   * enough that it costs less to stop at each than to see whether it starts a comment or %: */
 } Masks;
@@ -1090,7 +1090,7 @@ typedef struct {
     bool directive;  /* inside a # directive */
 } Lexer;
 
-/* Classes [a, b). Inside a directive everything but comments and literals is C_PREPROC. */
+/* Gives [a, b) the class c. Inside a directive everything but comments and literals is C_PREPROC. */
 static void paint(Lexer *L, const u8 *a, const u8 *b, int c) {
     if (L->directive && c != C_COMMENT && c != C_STRING && c != C_CHAR)
         c = C_PREPROC;
@@ -1305,7 +1305,7 @@ static inline unsigned lz64(u64 x) {
  * a block at a time, and stop at once at the comment: gap() takes them all here, with SIMD searches. */
 
 /* The spaces and newlines from p, painted. Stops at anything else, splices and NULs included, which lex_space takes;
- * and, near the end, at once. */
+ * and at once within 32 bytes of the end. */
 static const u8 *skip_spaces(Lexer *L, const u8 *p) {
 #if defined(__AVX2__)
     const __m256i spaces =
@@ -1396,8 +1396,7 @@ static inline u64 reverse_bits(u64 x) {
 }
 
 /* Looks up the first word of *starts and *ends, which are its first and last bytes, and takes it out of them. Its
- * class XOR C_IDENT, 3 bits, goes into *found at its first byte: words start at least 3 bytes apart. With no words
- * left, it looks up a 1-byte word at b, which is never a keyword. */
+ * class XOR C_IDENT, 3 bits, goes into *found at its first byte: words start at least 3 bytes apart. */
 static inline void look_up(const u8 *b, u64 *starts, u64 *ends, u64 *found) {
     unsigned s = (unsigned)__builtin_ctzll(*starts);
     unsigned e = (unsigned)__builtin_ctzll(*ends);
@@ -1473,7 +1472,7 @@ static inline unsigned code_block(Lexer *L, const u8 *b, const u8 *real, u8 *o, 
     u64 functions = reverse_bits(rword & ~(rword + (rland & rword)));
 #endif
 
-    /* A word followed by a byte where a comment, a splice or a NUL may hide needs lex_token's look: a special byte, or
+    /* A word followed by a byte where a comment, a splice or a NUL may hide needs paren_next's look: a special byte, or
      * the byte before one (a slash before a splice) */
     u64 unsure = m.special | m.special >> 1 | (u64)(b[64] == '\\') << 63;
     for (u64 u = next & unsure & ~m.paren; u; u &= u - 1) {
@@ -1486,8 +1485,7 @@ static inline unsigned code_block(Lexer *L, const u8 *b, const u8 *real, u8 *o, 
     }
 
     /* Keywords, among the words whose first two letters could start one. A keyword followed by "(" is still a
-     * keyword. The first three lookups have no branch: a loop over a block's words, whose number is hard to predict,
-     * would end in a mispredicted branch about once a block, and cost more than the lookups. */
+     * keyword. */
     u64 kw_starts = word_starts & m.keyword_first;
     u64 candidates = word & ~(word + kw_starts); /* adding a word's start bit carries through it */
     u64 kw_ends = candidates & ~(candidates >> 1);
@@ -1553,7 +1551,7 @@ void tenxel_classify(const u8 *src, size_t n, u8 *cls) {
             continue;
 
         /* A stop: a comment or directive goes to gap(), and one other token to lex_token, and then the gap after
-         * it. When a whole block is words and spaces, tokens for a while. */
+         * it. When a block is one word or number and then only spaces, lex_token takes the next 64 bytes. */
         if (special) {
             const u8 *q = gap(&L, p);
             if (q == p && !L.directive) {
