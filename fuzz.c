@@ -1,8 +1,8 @@
 /* fuzz.c - tenxel_classify against lex_token alone, on generated inputs.
  *
- * lex_token is the whole definition of the output, and oracle.py checks it against clang. This checks that the block
- * paths agree with it, much faster than clang can. Inputs sit flush against unmapped guard pages, so a read or write
- * out of bounds faults. On a mismatch the input is saved as fuzz_fail.bin.
+ * lex_token alone defines the correct output, and oracle.py checks it against clang. This checks that the block paths
+ * agree with it, much faster than the check against clang. Inputs sit flush against unmapped guard pages, so a read or
+ * write out of bounds faults. On a mismatch the input is saved as fuzz_fail.bin.
  *
  * Usage: fuzz SEED BYTES [corpus.c]
  */

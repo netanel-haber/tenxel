@@ -1,5 +1,5 @@
 #!/bin/sh
-# Checks tenxel.c. Run from the repo root. Needs a C compiler, clang 19 and python3; uvx for the layout check.
+# Checks tenxel.c. Run from the repo root. Needs a C compiler, clang 19 and python3; uvx for the format check.
 #   sh verify.sh [fuzz_bytes] [oracle_megabytes]     default 300000000 and 20
 # A failing input is saved as fuzz_fail.bin or oracle_fail.c.
 set -e
@@ -10,7 +10,7 @@ AllowShortLoopsOnASingleLine: false, AllowShortBlocksOnASingleLine: Never, SortI
 
 if command -v uvx > /dev/null; then
     uvx --quiet --from clang-format==21.1.8 clang-format --style="$STYLE" --dry-run --Werror tenxel.c fuzz.c exhaust.c bench.c
-    echo "ok: layout"
+    echo "ok: format"
 fi
 for path in native portable; do
     arch=$([ $path = native ] && echo -march=native || true)
